@@ -6,7 +6,7 @@ const PAIRS = ['GBP/USD', 'EUR/USD', 'USD/JPY', 'USD/CHF', 'AUD/USD', 'USD/CAD',
 interface SignalMember {
   number: string;
   name: string;
-  mode: 'both' | 'strong' | 'batch';
+  mode: 'all' | 'both' | 'strong' | 'batch';
   enabled: boolean;
 }
 
@@ -238,7 +238,7 @@ export default function SignalsBroadcastSettings() {
     }
     setSettings((prev) => ({
       ...prev,
-      members: [...prev.members, { number: digits, name: newName.trim(), mode: 'both', enabled: true }],
+      members: [...prev.members, { number: digits, name: newName.trim(), mode: 'all', enabled: true }],
     }));
     setNewNumber('');
     setNewName('');
@@ -523,8 +523,9 @@ ${settings.caption || 'Powered By ZAID LTD.'}`}</pre>
           </div>
           <h2 className="font-display text-lg font-semibold text-[var(--ink-primary)]">Direct WhatsApp Members</h2>
           <p className="text-sm text-[var(--ink-secondary)] mt-1 max-w-2xl">
-            Strong signals are sent instantly (even every minute). Every {settings.memberBatchMinutes} minutes the best{' '}
-            {settings.memberBatchSize} remaining signals go out as one digest. USD/CAD is always analysed for members.
+            "Every minute" members get one message each minute with a signal (direction, entry and exit price and time) for all 8
+            pairs, strong or not. "Strong + digest" members get strong signals instantly and the best {settings.memberBatchSize} every{' '}
+            {settings.memberBatchMinutes} minutes.
           </p>
         </div>
 
@@ -617,6 +618,7 @@ ${settings.caption || 'Powered By ZAID LTD.'}`}</pre>
                   aria-label={`Delivery mode for +${m.number}`}
                   className="h-9 px-2.5 rounded-lg text-xs swiss-input"
                 >
+                  <option value="all">Every minute (8 signals)</option>
                   <option value="both">Strong + digest</option>
                   <option value="strong">Strong only</option>
                   <option value="batch">Digest only</option>
