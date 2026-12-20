@@ -1,8 +1,12 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { Check, Loader2, Radio, Save, Send, Search } from 'lucide-react';
+import { Check, Loader2, Radio, Save, Search, Send } from 'lucide-react';
+
+const PAIRS = ['GBP/USD', 'EUR/USD', 'USD/JPY', 'USD/CHF', 'AUD/USD', 'USD/CAD', 'EUR/GBP', 'EUR/JPY'];
 
 interface SignalSettingsData {
   enabled: boolean;
+  activePair: string;
+  caption: string;
   targetInput: string;
   resolvedJid: string;
   targetType: 'channel' | 'group';
@@ -10,13 +14,12 @@ interface SignalSettingsData {
   interval: '1m' | '5m';
   confidenceThreshold: number;
   payoutPct: number;
+  cooldownMinutes: number;
   maxSignalsPerMinute: number;
-  telegramEnabled: boolean;
 }
 
 interface EnvStatusData {
   twelveDataConfigured: boolean;
-  telegramConfigured: boolean;
   rateLimitPerMin: number;
   dailySoftCap: number;
 }
@@ -24,6 +27,7 @@ interface EnvStatusData {
 interface SchedulerData {
   running: boolean;
   enabled: boolean;
+  activePair?: string;
   whatsappConnected: boolean;
   lastCycleAt: string | null;
   lastBroadcastAt: string | null;
@@ -37,28 +41,30 @@ export default function SignalsBroadcastSettings() {
   const [message, setMessage] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
 
   const [settings, setSettings] = useState<SignalSettingsData>({
-    enabled: false,
+    enabled: true,
+    activePair: 'GBP/USD',
+    caption: 'Powered By ZAID LTD.',
     targetInput: 'https://whatsapp.com/channel/0029VbDrzIw5K3zThk4N2u0A',
     resolvedJid: '',
     targetType: 'channel',
     targetName: 'ZAID Signals Channel',
     interval: '1m',
-    confidenceThreshold: 0.62,
+    confidenceThreshold: 0.66,
     payoutPct: 85,
-    maxSignalsPerMinute: 2,
-    telegramEnabled: false,
+    cooldownMinutes: 3,
+    maxSignalsPerMinute: 1,
   });
 
   const [envStatus, setEnvStatus] = useState<EnvStatusData>({
     twelveDataConfigured: false,
-    telegramConfigured: false,
     rateLimitPerMin: 7,
     dailySoftCap: 800,
   });
 
   const [scheduler, setScheduler] = useState<SchedulerData>({
     running: false,
-    enabled: false,
+    enabled: true,
+    activePair: 'GBP/USD',
     whatsappConnected: false,
     lastCycleAt: null,
     lastBroadcastAt: null,
@@ -129,12 +135,13 @@ export default function SignalsBroadcastSettings() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           enabled: settings.enabled,
+          activePair: settings.activePair,
+          caption: settings.caption,
           targetInput: settings.targetInput,
           interval: settings.interval,
           confidenceThreshold: settings.confidenceThreshold,
           payoutPct: settings.payoutPct,
-          maxSignalsPerMinute: settings.maxSignalsPerMinute,
-          telegramEnabled: settings.telegramEnabled,
+          cooldownMinutes: settings.cooldownMinutes,
         }),
       });
       const data = await res.json();
@@ -147,8 +154,8 @@ export default function SignalsBroadcastSettings() {
       setMessage({
         type: 'ok',
         text: data.settings?.enabled
-          ? 'Broadcast settings saved and auto-broadcast is active.'
-          : 'Broadcast settings saved (auto-broadcast paused).',
+          ? `Saved. Auto-broadcasting strong ${data.settings.activePair} signals to WhatsApp.`
+          : 'Saved. Auto-broadcast is currently paused.',
       });
     } catch (err) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Failed to save settings.' });
@@ -164,13 +171,13 @@ export default function SignalsBroadcastSettings() {
       const res = await fetch('/api/signals/test-broadcast', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbol: 'EUR/USD' }),
+        body: JSON.stringify({ symbol: settings.activePair }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Could not send test signal.');
       }
-      setMessage({ type: 'ok', text: `Test signal delivered to ${data.targetJid}.` });
+      setMessage({ type: 'ok', text: `Test ${settings.activePair} signal delivered to ${data.targetJid}.` });
     } catch (err) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Test send failed.' });
     } finally {
@@ -191,6 +198,10 @@ export default function SignalsBroadcastSettings() {
     );
   }
 
+  const previewExitLabel = settings.interval === '5m' ? '21:00:00' : '20:56:00';
+  const previewEntryPrice = settings.activePair.includes('JPY') ? '154.250' : '1.26450';
+  const previewExitPrice = settings.activePair.includes('JPY') ? '154.310' : '1.26512';
+
   return (
     <form onSubmit={handleSave} className="space-y-6">
       <div className="studio-surface rounded-xl p-6 space-y-5">
@@ -198,16 +209,16 @@ export default function SignalsBroadcastSettings() {
           <div>
             <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)] mb-1">
               <Radio className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Zaid Prediction Tool v2.0</span>
+              <span>WhatsApp Channel Broadcast</span>
               <span aria-hidden="true">·</span>
-              <span>{settings.enabled ? 'Auto-Broadcast Active' : 'Paused by Default'}</span>
+              <span>{settings.enabled ? 'Auto-Broadcast Active' : 'Paused'}</span>
             </div>
             <h2 className="font-display text-lg font-semibold text-[var(--ink-primary)]">
-              WhatsApp Signal Broadcast Target
+              Auto Signals Configuration
             </h2>
             <p className="text-sm text-[var(--ink-secondary)] mt-1 max-w-2xl">
-              Send top high-confidence OTC Major Forex signals every minute to a WhatsApp Channel or Group.
-              The pre-filled channel starts paused until you enable broadcasting below.
+              Sends only strong high-confluence signals for the selected pair directly to your WhatsApp Channel.
+              You can also change these live from chat using <code className="font-mono text-xs">.sigset</code> (Owner/Sudo).
             </p>
           </div>
           <label className="inline-flex items-center gap-2.5 cursor-pointer select-none shrink-0">
@@ -218,7 +229,7 @@ export default function SignalsBroadcastSettings() {
               className="h-4 w-4 accent-[var(--accent-primary)] rounded"
             />
             <span className="text-sm font-medium text-[var(--ink-primary)] whitespace-nowrap">
-              {settings.enabled ? 'Broadcast Enabled' : 'Broadcast Paused'}
+              {settings.enabled ? 'Auto-Send Enabled' : 'Auto-Send Paused'}
             </span>
           </label>
         </div>
@@ -233,7 +244,7 @@ export default function SignalsBroadcastSettings() {
               type="text"
               value={settings.targetInput}
               onChange={(e) => setSettings((prev) => ({ ...prev, targetInput: e.target.value }))}
-              placeholder="https://whatsapp.com/channel/0029VbDrzIw5K3zThk4N2u0A or 120363...@g.us"
+              placeholder="https://whatsapp.com/channel/0029VbDrzIw5K3zThk4N2u0A"
               className="flex-1 h-10 px-3.5 rounded-lg text-sm font-mono swiss-input"
             />
             <button
@@ -247,17 +258,33 @@ export default function SignalsBroadcastSettings() {
             </button>
           </div>
           <div className="text-xs text-[var(--ink-muted)] flex flex-wrap items-center gap-2 pt-0.5">
-            <span>Target Type: <strong className="font-medium text-[var(--ink-secondary)]">{settings.targetType === 'group' ? 'WhatsApp Group' : 'WhatsApp Channel'}</strong></span>
+            <span>Target: <strong className="font-medium text-[var(--ink-secondary)]">{settings.targetType === 'group' ? 'WhatsApp Group' : 'WhatsApp Channel'}</strong></span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
-              Resolved JID: {settings.resolvedJid || 'Pending WhatsApp connection'}
+              JID: {settings.resolvedJid || 'Auto-resolves when connected'}
             </span>
             <span aria-hidden="true">·</span>
             <span>Session: {scheduler.whatsappConnected ? 'Connected' : 'Not Connected'}</span>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-2">
+          <div className="space-y-1.5">
+            <label htmlFor="sig-active-pair" className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Active Broadcast Pair
+            </label>
+            <select
+              id="sig-active-pair"
+              value={settings.activePair}
+              onChange={(e) => setSettings((prev) => ({ ...prev, activePair: e.target.value }))}
+              className="w-full h-10 px-3 rounded-lg text-sm font-mono swiss-input"
+            >
+              {PAIRS.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          </div>
+
           <div className="space-y-1.5">
             <label htmlFor="sig-interval" className="block text-xs font-medium text-[var(--ink-secondary)]">
               Candle Interval
@@ -287,7 +314,28 @@ export default function SignalsBroadcastSettings() {
               onChange={(e) =>
                 setSettings((prev) => ({
                   ...prev,
-                  confidenceThreshold: Math.min(0.92, Math.max(0.52, (Number(e.target.value) || 62) / 100)),
+                  confidenceThreshold: Math.min(0.92, Math.max(0.52, (Number(e.target.value) || 66) / 100)),
+                }))
+              }
+              className="w-full h-10 px-3 rounded-lg text-sm font-mono tabular-nums swiss-input"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="sig-cooldown" className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Cooldown (min)
+            </label>
+            <input
+              id="sig-cooldown"
+              type="number"
+              min={1}
+              max={60}
+              step={1}
+              value={settings.cooldownMinutes}
+              onChange={(e) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  cooldownMinutes: Math.min(60, Math.max(1, Number(e.target.value) || 3)),
                 }))
               }
               className="w-full h-10 px-3 rounded-lg text-sm font-mono tabular-nums swiss-input"
@@ -314,50 +362,37 @@ export default function SignalsBroadcastSettings() {
               className="w-full h-10 px-3 rounded-lg text-sm font-mono tabular-nums swiss-input"
             />
           </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="sig-max" className="block text-xs font-medium text-[var(--ink-secondary)]">
-              Max Signals / Minute
-            </label>
-            <input
-              id="sig-max"
-              type="number"
-              min={1}
-              max={8}
-              step={1}
-              value={settings.maxSignalsPerMinute}
-              onChange={(e) =>
-                setSettings((prev) => ({
-                  ...prev,
-                  maxSignalsPerMinute: Math.min(8, Math.max(1, Number(e.target.value) || 2)),
-                }))
-              }
-              className="w-full h-10 px-3 rounded-lg text-sm font-mono tabular-nums swiss-input"
-            />
-          </div>
         </div>
 
-        <div className="border-t border-[var(--border-hairline)] pt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div className="space-y-1 text-xs text-[var(--ink-secondary)]">
-            <p className="font-medium text-[var(--ink-primary)]">Server-Side Provider Readiness</p>
-            <div className="flex flex-wrap items-center gap-2 text-[var(--ink-muted)]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-2 border-t border-[var(--border-hairline)]">
+          <div className="lg:col-span-7 space-y-2">
+            <label htmlFor="sig-caption" className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Short Signal Caption
+            </label>
+            <input
+              id="sig-caption"
+              type="text"
+              maxLength={120}
+              value={settings.caption}
+              onChange={(e) => setSettings((prev) => ({ ...prev, caption: e.target.value }))}
+              placeholder="Powered By ZAID LTD."
+              className="w-full h-10 px-3.5 rounded-lg text-sm swiss-input"
+            />
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)] pt-1">
               <span>Twelve Data Key: {envStatus.twelveDataConfigured ? 'Configured' : 'Missing (Yahoo fallback active)'}</span>
               <span aria-hidden="true">·</span>
               <span>Rate Cap: {envStatus.rateLimitPerMin} req/min</span>
-              <span aria-hidden="true">·</span>
-              <span>Telegram Env: {envStatus.telegramConfigured ? 'Configured' : 'Optional / Not Set'}</span>
             </div>
           </div>
-          <label className="inline-flex items-center gap-2 cursor-pointer select-none shrink-0 text-xs text-[var(--ink-secondary)]">
-            <input
-              type="checkbox"
-              checked={settings.telegramEnabled}
-              disabled={!envStatus.telegramConfigured}
-              onChange={(e) => setSettings((prev) => ({ ...prev, telegramEnabled: e.target.checked }))}
-              className="h-4 w-4 accent-[var(--accent-primary)] rounded disabled:opacity-50"
-            />
-            <span>Mirror alerts to Telegram</span>
-          </label>
+
+          <div className="lg:col-span-5 space-y-1.5">
+            <p className="text-xs font-medium text-[var(--ink-secondary)]">Channel Message Preview</p>
+            <pre className="rounded-lg bg-[var(--bg-well)] border border-[var(--border-hairline)] p-3.5 text-xs font-mono leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap tabular-nums">{`${settings.activePair} SIGNAL
+🟢 UP
+Entry: ${previewEntryPrice} (20:55:00)
+Exit: ${previewExitPrice} (${previewExitLabel})
+${settings.caption || 'Powered By ZAID LTD.'}`}</pre>
+          </div>
         </div>
 
         {message && (
@@ -393,7 +428,7 @@ export default function SignalsBroadcastSettings() {
             className="h-10 px-4 rounded-lg text-sm swiss-btn-secondary inline-flex items-center gap-2 cursor-pointer"
           >
             {testing ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Send className="w-4 h-4" aria-hidden="true" />}
-            Send Test Signal
+            Send Test {settings.activePair}
           </button>
         </div>
       </div>

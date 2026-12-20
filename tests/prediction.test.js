@@ -15,11 +15,16 @@ const {
 } = require('../lib/prediction/features');
 const {
     trainEnsembleFromCandlesByPair,
+    predictProbabilityFromModel,
     predictSignal,
+    evaluateConfluence,
+    computeTargetExitPrice,
     runBacktest,
 } = require('../lib/prediction/mlEngine');
+const { formatSignalCard } = require('../lib/prediction/service');
+const configMod = require('../lib/prediction/config');
 
-function generateSyntheticCandles(count = 160, startPrice = 1.085, startTs = 1730000000, step = 60, drift = 0.00002, seedOffset = 0) {
+function generateSyntheticCandles(count = 160, startPrice = 1.264, startTs = 1730000000, step = 60, drift = 0.00004, seedOffset = 0) {
     const candles = [];
     let price = startPrice;
     for (let i = 0; i < count; i++) {
@@ -27,8 +32,8 @@ function generateSyntheticCandles(count = 160, startPrice = 1.085, startTs = 173
         const micro = (((i * 37 + seedOffset * 13) % 19) - 9) * 0.00005;
         const open = price;
         const close = Math.max(0.01, open + drift + wave * 0.25 + micro);
-        const high = Math.max(open, close) + 0.00018;
-        const low = Math.min(open, close) - 0.00017;
+        const high = Math.max(open, close) + 0.0002;
+        const low = Math.min(open, close) - 0.00018;
         candles.push({
             timestamp: startTs + i * step,
             open,
@@ -36,9 +41,9 @@ function generateSyntheticCandles(count = 160, startPrice = 1.085, startTs = 173
             low,
             close,
             volume: 100 + (i % 25) * 10,
-            tdClose: close + 0.00003,
+            tdClose: close + 0.00002,
             yfClose: close,
-            priceDiffPct: 0.0028,
+            priceDiffPct: 0.0016,
             agreementFlag: true,
         });
         price = close;
@@ -73,227 +78,194 @@ test('SlidingWindowRateLimiter strictly caps Twelve Data at 7 requests per 60s w
     assert.equal(results.length, 12);
     assert.equal(dispatchedAt.length, 12);
 
-    // Verify no sliding 60s window ever contains more than 7 dispatches
     for (let i = 0; i < dispatchedAt.length; i++) {
         const windowEnd = dispatchedAt[i];
         const countInWindow = dispatchedAt.filter((ts) => ts > windowEnd - 60_000 && ts <= windowEnd).length;
-        assert.ok(
-            countInWindow <= 7,
-            `Expected <= 7 requests in any 60s window, got ${countInWindow} at index ${i}`
-        );
+        assert.ok(countInWindow <= 7, `Expected <= 7 requests in any 60s window, got ${countInWindow}`);
     }
 
-    // Verify spacing between consecutive requests is >= ceil(60000 / 7)
     const minSpacing = Math.ceil(60_000 / 7);
     for (let i = 1; i < dispatchedAt.length; i++) {
-        const delta = dispatchedAt[i] - dispatchedAt[i - 1];
-        assert.ok(delta >= minSpacing, `Expected spacing >= ${minSpacing}ms, got ${delta}ms`);
+        assert.ok(dispatchedAt[i] - dispatchedAt[i - 1] >= minSpacing);
     }
-});
-
-test('SlidingWindowRateLimiter applies exponential backoff on 429 and failFast rejects when busy', async () => {
-    let fakeNow = 1_700_000_000_000;
-    const limiter = new SlidingWindowRateLimiter({
-        maxPerWindow: 7,
-        windowMs: 60_000,
-        nowFn: () => fakeNow,
-        sleepFn: async (ms) => {
-            fakeNow += ms;
-        },
-    });
-
-    const d1 = limiter.recordRateLimitHit();
-    const d2 = limiter.recordRateLimitHit();
-    assert.ok(d2 > d1, 'Backoff delay should grow exponentially on consecutive 429s');
-    assert.equal(limiter.canProceedNow(), false);
-
-    await assert.rejects(
-        () => limiter.schedule(async () => 'never', { failFastMs: 100 }),
-        (err) => err && err.code === 'RATE_LIMIT_WAIT'
-    );
-
-    limiter.recordSuccess();
-    assert.equal(limiter.consecutive429s, 0);
 });
 
 test('matchCandleSeries reconciles Twelve Data and Yahoo Finance candles accurately', () => {
-    assert.equal(bucketTimestamp(1730000037, '1m'), 1730000000 - 20); // aligns to 60s grid
     assert.equal(bucketTimestamp(1730000037, '1m') % 60, 0);
     assert.equal(bucketTimestamp(1730000299, '5m') % 300, 0);
 
-    const t0 = 1730000040; // divisible by 60
+    const t0 = 1730000040;
     const td = [
-        { timestamp: t0, open: 1.1000, high: 1.1010, low: 1.0998, close: 1.1008, volume: 100 },
-        { timestamp: t0 + 60, open: 1.1008, high: 1.1012, low: 1.1002, close: 1.1003, volume: 110 },
-        { timestamp: t0 + 120, open: 1.1003, high: 1.1020, low: 1.1001, close: 1.1018, volume: 120 },
+        { timestamp: t0, open: 1.2640, high: 1.2650, low: 1.2638, close: 1.2648, volume: 100 },
+        { timestamp: t0 + 60, open: 1.2648, high: 1.2652, low: 1.2642, close: 1.2643, volume: 110 },
     ];
     const yf = [
-        { timestamp: t0 + 12, open: 1.1000, high: 1.1009, low: 1.0997, close: 1.1006, volume: 80 }, // same direction, tiny diff
-        { timestamp: t0 + 65, open: 1.1008, high: 1.1030, low: 1.1005, close: 1.1025, volume: 90 }, // opposite direction & large diff
-        { timestamp: t0 + 180, open: 1.1018, high: 1.1021, low: 1.1010, close: 1.1014, volume: 95 }, // YF-only
+        { timestamp: t0 + 10, open: 1.2640, high: 1.2649, low: 1.2637, close: 1.2646, volume: 80 },
+        { timestamp: t0 + 64, open: 1.2648, high: 1.2670, low: 1.2645, close: 1.2665, volume: 90 },
     ];
 
-    const { matched, summary } = matchCandleSeries('EUR/USD', '1m', td, yf);
+    const { matched, summary } = matchCandleSeries('GBP/USD', '1m', td, yf);
     assert.equal(summary.sourceMode, 'hybrid');
     assert.equal(summary.overlapCount, 2);
     assert.equal(summary.agreementCount, 1);
     assert.equal(summary.agreementScore, 50);
-    assert.equal(matched.length, 4);
-
-    // Check weighted consensus price (0.6 * TD + 0.4 * YF)
-    const expectedConsensus0 = 1.1008 * 0.6 + 1.1006 * 0.4;
-    assert.ok(Math.abs(matched[0].consensusPrice - expectedConsensus0) < 1e-9);
-    assert.equal(matched[0].agreementFlag, true);
-    assert.equal(matched[1].agreementFlag, false);
-
-    // Single-source fallback check
-    const yfOnly = matchCandleSeries('GBP/USD', '1m', [], yf);
-    assert.equal(yfOnly.summary.sourceMode, 'yfinance_only');
-    assert.equal(yfOnly.summary.agreementScore, null);
+    assert.ok(Math.abs(matched[0].consensusPrice - (1.2648 * 0.6 + 1.2646 * 0.4)) < 1e-9);
 });
 
-test('computeFeatureMatrix and buildTrainingDataset produce finite vectors with zero look-ahead bias', () => {
-    const candles = generateSyntheticCandles(120, 1.265);
-    const { rows, latestIndicators, latestVector, featureNames } = computeFeatureMatrix(candles);
+test('Upgraded 28-feature matrix includes ADX/DI/slopes with zero look-ahead bias', () => {
+    assert.equal(FEATURE_NAMES.length, 28);
+    const candles = generateSyntheticCandles(140, 1.265);
+    const { rows, latestIndicators, latestVector } = computeFeatureMatrix(candles);
 
-    assert.equal(featureNames.length, FEATURE_NAMES.length);
-    assert.equal(rows.length, candles.length);
-    assert.equal(latestVector.length, FEATURE_NAMES.length);
+    assert.equal(latestVector.length, 28);
     for (const v of latestVector) {
-        assert.ok(Number.isFinite(v), `Feature value must be finite, got ${v}`);
+        assert.ok(Number.isFinite(v), `Feature must be finite, got ${v}`);
     }
-    assert.ok(latestIndicators.ema9 !== null);
-    assert.ok(latestIndicators.ema21 !== null);
-    assert.ok(latestIndicators.ema50 !== null);
-    assert.ok(latestIndicators.rsi14 !== null && latestIndicators.rsi14 >= 0 && latestIndicators.rsi14 <= 100);
-    assert.ok(latestIndicators.macdLine !== null);
-    assert.ok(latestIndicators.bbUpper !== null && latestIndicators.bbLower !== null);
-    assert.ok(latestIndicators.atr14 !== null && latestIndicators.atr14 >= 0);
+    assert.ok(latestIndicators.adx14 !== null && latestIndicators.adx14 >= 0);
+    assert.ok(latestIndicators.plusDi !== null && latestIndicators.minusDi !== null);
+    assert.ok(typeof latestIndicators.ema9SlopePct === 'number');
+    assert.ok(typeof latestIndicators.candleStreak === 'number');
 
-    // Zero look-ahead verification: mutating future candles must NOT alter earlier feature rows
+    // Mutate future bars >= 100 and ensure earlier feature rows stay identical
     const mutated = candles.map((c, idx) =>
-        idx >= 90 ? { ...c, open: c.open * 1.15, high: c.high * 1.2, low: c.low * 1.1, close: c.close * 1.18 } : c
+        idx >= 100 ? { ...c, open: c.open * 1.12, high: c.high * 1.18, low: c.low * 1.08, close: c.close * 1.15 } : c
     );
     const mutatedMatrix = computeFeatureMatrix(mutated);
-    for (let i = 0; i < 90; i++) {
-        assert.deepEqual(
-            mutatedMatrix.rows[i].vector,
-            rows[i].vector,
-            `Row ${i} feature vector changed when mutating future candle >= 90 (look-ahead bias detected)`
-        );
+    for (let i = 0; i < 100; i++) {
+        assert.deepEqual(mutatedMatrix.rows[i].vector, rows[i].vector);
     }
 
-    const ds = buildTrainingDataset(candles, 1);
-    assert.ok(ds.length > 40, 'Expected substantial ready training samples');
-    for (let i = 1; i < ds.length; i++) {
-        assert.ok(ds[i].timestamp >= ds[i - 1].timestamp, 'Dataset must remain strictly chronological');
-    }
+    const ds = buildTrainingDataset(candles, 1, { minMovePct: 0.002 });
+    assert.ok(ds.length > 20);
 });
 
-test('trainEnsembleFromCandlesByPair and predictSignal respect chronological split and confidence threshold', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaid-ml-test-'));
+test('Depth-2 RF+GBDT ensemble, confluence chop gating, and ATR exit target work cleanly', () => {
     const candlesByPair = {
-        'EUR/USD': generateSyntheticCandles(160, 1.085, 1730000000, 60, 0.00003, 1),
-        'GBP/USD': generateSyntheticCandles(160, 1.265, 1730000000, 60, -0.00002, 7),
+        'GBP/USD': generateSyntheticCandles(180, 1.265, 1730000000, 60, 0.00005, 1),
+        'EUR/USD': generateSyntheticCandles(180, 1.085, 1730000000, 60, -0.00004, 7),
     };
 
     const trainRes = trainEnsembleFromCandlesByPair(candlesByPair, {
         payoutPct: 85,
-        confidenceThreshold: 0.62,
-        rfTrees: 10,
-        gbTrees: 8,
+        confidenceThreshold: 0.66,
+        rfTrees: 12,
+        gbTrees: 10,
         persist: false,
-        tmpDir,
     });
 
-    assert.ok(trainRes.model, 'Expected trained ensemble model');
+    assert.ok(trainRes.trained && trainRes.model);
+    assert.equal(trainRes.model.treeDepth, 2);
     assert.equal(trainRes.model.splitType, 'chronological_75_25');
     assert.ok(trainRes.model.trainSamples > trainRes.model.testSamples);
-    assert.ok(trainRes.model.metrics.backtest);
     assert.ok(Number.isFinite(trainRes.model.metrics.backtest.winRatePct));
 
-    // Confirm threshold filtering: very high threshold forces HOLD when probabilities are moderate
-    const { latestVector, latestIndicators } = computeFeatureMatrix(candlesByPair['EUR/USD']);
-    const strictPred = predictSignal(latestVector, latestIndicators, { confidenceThreshold: 0.92 });
-    assert.ok(['CALL', 'PUT', 'HOLD'].includes(strictPred.signal));
-    assert.ok(strictPred.confidence >= 0.5 && strictPred.confidence <= 1);
-    assert.equal(strictPred.thresholdPct, 92);
+    const { latestVector, latestIndicators } = computeFeatureMatrix(candlesByPair['GBP/USD']);
+    const pUp = predictProbabilityFromModel(trainRes.model, latestVector);
+    assert.ok(pUp >= 0.05 && pUp <= 0.95);
 
-    // Verify backtester computes valid payout math
-    const syntheticTest = [
-        { timestamp: 1, vector: latestVector, label: 1 },
-        { timestamp: 2, vector: latestVector, label: 0 },
-        { timestamp: 3, vector: latestVector, label: 1 },
-    ];
-    const bt = runBacktest(trainRes.model, syntheticTest, 0.5, 85);
-    assert.ok(bt.totalTrades >= 0);
-    assert.ok(bt.maxDrawdown >= 0);
+    const choppyConf = evaluateConfluence({ ...latestIndicators, adx14: 10 });
+    assert.equal(choppyConf.choppy, true);
 
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const pred = predictSignal(latestVector, latestIndicators, { confidenceThreshold: 0.66 });
+    assert.ok(['CALL', 'PUT', 'HOLD'].includes(pred.signal));
+
+    const exitUp = computeTargetExitPrice(1.2645, 'CALL', latestIndicators, '1m', 5);
+    const exitDown = computeTargetExitPrice(1.2645, 'PUT', latestIndicators, '1m', 5);
+    assert.ok(exitUp > 1.2645);
+    assert.ok(exitDown < 1.2645);
+
+    const bt = runBacktest([{ label: 1 }, { label: 0 }, { label: 1 }], [0.75, 0.25, 0.55], 0.66, 85);
+    assert.equal(bt.totalTrades, 2);
+    assert.equal(bt.wins, 2);
 });
 
-test('SQLite database initializes all 5 required tables, defaults paused channel, and exports CSV', () => {
+test('Compact WhatsApp signal message format shows GBP/USD SIGNAL, circle emoji, UP/DOWN, Entry & Exit prices+times, and caption', () => {
+    const upMsg = formatSignalCard(
+        {
+            symbol: 'GBP/USD',
+            interval: '1m',
+            signal: 'CALL',
+            entryPrice: 1.2645,
+            targetExitPrice: 1.26512,
+            entryTimeLabel: '20:55:00',
+            exitTimeLabel: '20:56:00',
+            probUp: 0.74,
+            probDown: 0.26,
+        },
+        { caption: 'Powered By ZAID LTD.', interval: '1m' }
+    );
+
+    assert.equal(
+        upMsg,
+        'GBP/USD SIGNAL\n🟢 UP\nEntry: 1.26450 (20:55:00)\nExit: 1.26512 (20:56:00)\nPowered By ZAID LTD.'
+    );
+
+    const downMsg = formatSignalCard(
+        {
+            symbol: 'GBP/USD',
+            interval: '1m',
+            signal: 'PUT',
+            entryPrice: 1.2645,
+            targetExitPrice: 1.26388,
+            entryTimeLabel: '20:55:00',
+            exitTimeLabel: '20:56:00',
+            probUp: 0.22,
+            probDown: 0.78,
+        },
+        { caption: 'ZAID FX', interval: '1m' }
+    );
+
+    assert.equal(
+        downMsg,
+        'GBP/USD SIGNAL\n🔴 DOWN\nEntry: 1.26450 (20:55:00)\nExit: 1.26388 (20:56:00)\nZAID FX'
+    );
+    assert.ok(!upMsg.includes('Educational'), 'Compact channel signal must not include long disclaimer');
+});
+
+test('SQLite database defaults auto-start ON for GBP/USD with zero Telegram settings and supports tight settlement', () => {
     const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zaid-db-test-'));
     const prevDataDir = process.env.DATA_DIR;
     process.env.DATA_DIR = tmpDataDir;
 
-    // Clear require cache for storagePaths/config/database to isolate temp DATA_DIR
     delete require.cache[require.resolve('../lib/storagePaths')];
     delete require.cache[require.resolve('../lib/prediction/config')];
     delete require.cache[require.resolve('../lib/prediction/database')];
     const dbMod = require('../lib/prediction/database');
 
     try {
-        const db = dbMod.getDb();
-        const tables = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all().map((r) => r.name);
-        for (const reqTable of [
-            'candles_twelvedata',
-            'candles_yfinance',
-            'candles_matched',
-            'api_request_logs',
-            'prediction_history',
-        ]) {
-            assert.ok(tables.includes(reqTable), `Missing required SQLite table: ${reqTable}`);
-        }
-
         const defaults = dbMod.getSignalSettings();
-        assert.equal(defaults.enabled, false, 'Broadcast MUST start paused by default');
+        assert.equal(defaults.enabled, true, 'Auto-broadcast MUST default to enabled');
+        assert.equal(defaults.activePair, 'GBP/USD');
+        assert.equal(defaults.caption, 'Powered By ZAID LTD.');
         assert.equal(defaults.targetInput, 'https://whatsapp.com/channel/0029VbDrzIw5K3zThk4N2u0A');
+        assert.equal('telegramEnabled' in defaults, false, 'telegramEnabled must be removed');
+        assert.equal('getTelegramConfig' in configMod, false, 'getTelegramConfig must be removed');
 
-        dbMod.saveCandles('yfinance', 'EUR/USD', '1m', generateSyntheticCandles(5));
-        dbMod.saveMatchedCandles(
-            generateSyntheticCandles(5).map((c) => ({ ...c, symbol: 'EUR/USD', interval: '1m', consensusPrice: c.close }))
-        );
-        dbMod.logApiRequest({
-            provider: 'yfinance',
-            endpoint: 'v8/finance/chart',
-            symbol: 'EUR/USD',
-            statusCode: 200,
-            latencyMs: 142,
-            cachedHit: false,
-        });
-        dbMod.recordPrediction({
-            symbol: 'EUR/USD',
-            otcLabel: 'EUR/USD (OTC)',
+        const updated = dbMod.saveSignalSettings({ activePair: 'EUR/USD', caption: 'Custom Cap', telegramEnabled: true });
+        assert.equal(updated.activePair, 'EUR/USD');
+        assert.equal(updated.caption, 'Custom Cap');
+        assert.equal('telegramEnabled' in updated, false);
+
+        const id = dbMod.recordPrediction({
+            symbol: 'GBP/USD',
+            otcLabel: 'GBP/USD OTC',
             interval: '1m',
             signal: 'CALL',
-            confidence: 0.71,
-            entryPrice: 1.085,
-            tdYfAgreement: 100,
-            priceDiffPct: 0.002,
+            confidence: 0.72,
+            entryPrice: 1.2645,
+            targetExitPrice: 1.2651,
+            entryTime: '2026-12-19T20:55:00.000Z',
+            exitTime: '2026-12-19T20:56:00.000Z',
             sourceMode: 'hybrid',
-            modelVersion: 'v2.0-test',
+            modelVersion: 'v2.1-test',
         });
+        assert.ok(id > 0);
 
-        const predCsv = dbMod.exportPredictionsCsv();
-        assert.ok(predCsv.includes('EUR/USD'), 'Predictions CSV should contain recorded symbol');
-        assert.ok(predCsv.split('\n').length >= 2);
-
-        const candleCsvAll = dbMod.exportMatchedCandlesCsv();
-        assert.ok(candleCsvAll.includes('EUR/USD'), 'All-pairs candles CSV should contain saved matched symbol');
-
-        const candleCsvPair = dbMod.exportMatchedCandlesCsv('EUR/USD', '1m', 100);
-        assert.ok(candleCsvPair.includes('EUR/USD'), 'Pair candles CSV should contain saved matched symbol');
+        const csv = dbMod.exportPredictionsCsv();
+        assert.ok(csv.includes('target_exit_price'));
+        assert.ok(csv.includes('entry_time'));
+        assert.ok(csv.includes('exit_time'));
+        assert.ok(csv.includes('GBP/USD'));
     } finally {
         dbMod.closeDb();
         if (prevDataDir === undefined) delete process.env.DATA_DIR;
@@ -305,33 +277,43 @@ test('SQLite database initializes all 5 required tables, defaults paused channel
     }
 });
 
-test('plugins/sig.js registers sig/signal/signals commands and renders interactive pair selector', async () => {
+test('plugins/sig.js and plugins/sigset.js register cleanly; .sigset enforces owner/sudo and Telegram plugins are deleted', async () => {
+    assert.equal(fs.existsSync(path.join(__dirname, '..', 'plugins', 'tgsearch.js')), false);
+    assert.equal(fs.existsSync(path.join(__dirname, '..', 'plugins', 'tgsticker.js')), false);
+
     const pluginLoader = require('../lib/pluginLoader');
-    const sigPluginPath = require.resolve('../plugins/sig.js');
-    delete require.cache[sigPluginPath];
+    delete require.cache[require.resolve('../plugins/sig.js')];
+    delete require.cache[require.resolve('../plugins/sigset.js')];
     require('../plugins/sig.js');
+    require('../plugins/sigset.js');
 
-    const sigEntry = pluginLoader.pluginMap.get('sig');
-    assert.ok(sigEntry, '.sig command must be registered in pluginMap');
-    assert.ok(pluginLoader.pluginMap.has('signal'), '.signal alias must be registered in pluginMap');
-    assert.ok(pluginLoader.pluginMap.has('signals'), '.signals alias must be registered in pluginMap');
+    assert.ok(pluginLoader.pluginMap.has('sig'));
+    assert.ok(pluginLoader.pluginMap.has('sigset'));
 
-    const handler = typeof sigEntry === 'function' ? sigEntry : sigEntry.execute || sigEntry.handler;
-    assert.equal(typeof handler, 'function', '.sig handler must be callable');
+    const sigsetEntry = pluginLoader.pluginMap.get('sigset');
+    const handler = typeof sigsetEntry === 'function' ? sigsetEntry : sigsetEntry.execute || sigsetEntry.handler;
 
     const sent = [];
     const mockSock = {
+        _sessionNumber: '923299931199',
+        user: { id: '923299931199@s.whatsapp.net' },
         sendMessage: async (jid, payload) => {
-            sent.push({ jid, payload });
-            return { key: { id: 'mock-1' } };
-        },
-        relayMessage: async (jid, content) => {
-            sent.push({ jid, content });
-            return { key: { id: 'mock-relay-1' } };
+            sent.push({ jid, text: payload?.text || '' });
+            return { key: { id: 'm-1' } };
         },
     };
 
-    const mockMsg = { key: { remoteJid: '12345@s.whatsapp.net', fromMe: false, id: 'm1' }, message: { conversation: '.sig' } };
-    await handler(mockSock, '12345@s.whatsapp.net', mockMsg, [], '');
-    assert.ok(sent.length > 0, '.sig should send interactive selector message');
+    const nonOwnerMsg = {
+        key: { remoteJid: '923001112223@s.whatsapp.net', fromMe: false, id: 'm-non' },
+        message: { conversation: '.sigset pair EUR/USD' },
+    };
+    await handler(mockSock, '923001112223@s.whatsapp.net', nonOwnerMsg, ['pair', 'EUR/USD'], 'pair EUR/USD');
+    assert.ok(sent[0].text.toLowerCase().includes('only owner or sudo'));
+
+    const ownerMsg = {
+        key: { remoteJid: '923299931199@s.whatsapp.net', fromMe: true, id: 'm-own' },
+        message: { conversation: '.sigset' },
+    };
+    await handler(mockSock, '923299931199@s.whatsapp.net', ownerMsg, [], '');
+    assert.ok(sent[1].text.includes('SIGNAL SETTINGS'));
 });

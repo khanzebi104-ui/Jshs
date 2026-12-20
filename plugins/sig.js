@@ -2,7 +2,7 @@
 
 const { bot } = require('../lib/pluginLoader');
 const { sendButtonMessage } = require('../lib/buttonHelper');
-const { WATCHLIST_PAIRS, DISCLAIMER, getPairConfig, normalizeInterval } = require('../lib/prediction/config');
+const { WATCHLIST_PAIRS, getPairConfig, normalizeInterval } = require('../lib/prediction/config');
 const { getSignalSettings } = require('../lib/prediction/database');
 const {
     predictPair,
@@ -96,12 +96,9 @@ bot({
             ];
 
             const intro = [
-                '*ZAID PREDICTION TOOL v2.0*',
-                parsed.invalid ? `_Pair "${parsed.invalid}" not recognized. Select one below:_` : 'Select an *OTC Forex pair* below to generate a live hybrid prediction (Twelve Data + Yahoo Finance):',
-                '',
-                `Active Interval: *${activeInterval.toUpperCase()}* · Threshold: *${Math.round(settings.confidenceThreshold * 100)}%*`,
-                '',
-                `_${DISCLAIMER}_`,
+                `*${settings.activePair} SIGNAL*`,
+                parsed.invalid ? `_Pair "${parsed.invalid}" not found. Pick one below:_` : `Active: *${settings.activePair}* · ${activeInterval.toUpperCase()} · Auto: *${settings.enabled ? 'ON' : 'OFF'}*`,
+                'Use *.sigset* to change default pair or caption.',
             ].join('\n');
 
             return await sendButtonMessage(sock, chatId, {
