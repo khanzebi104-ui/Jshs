@@ -182,8 +182,16 @@ const COMMANDS: CommandEntry[] = [
     category: 'signals',
     categoryLabel: 'Signals & AI',
     access: 'Public',
-    description: 'Runs live dual-source reconciliation and ensemble prediction for a specific Forex pair with confidence and indicators.',
-    example: '.sig EUR/USD',
+    description: 'Returns a compact UP/DOWN signal with Entry and Exit price + timestamps for the chosen Forex pair.',
+    example: '.sig GBP/USD',
+  },
+  {
+    cmd: '.sigset <option>',
+    category: 'signals',
+    categoryLabel: 'Signals & AI',
+    access: 'Owner / Sudo',
+    description: 'Changes the auto-broadcast pair, interval, confidence threshold, cooldown, caption, target channel, or on/off toggle.',
+    example: '.sigset pair EUR/USD',
   },
 ];
 

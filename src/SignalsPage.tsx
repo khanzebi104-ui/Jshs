@@ -29,6 +29,7 @@ interface IndicatorsData {
   stochK: number | null;
   stochD: number | null;
   atr14: number | null;
+  adx14?: number | null;
   sourceDeltaPct: number;
   agreementFlag: boolean;
 }
@@ -103,17 +104,19 @@ interface OverviewPayload {
   disclaimer: string;
   settings: {
     enabled: boolean;
+    activePair?: string;
+    caption?: string;
     targetInput: string;
     resolvedJid: string;
     targetType: string;
     interval: '1m' | '5m';
     confidenceThreshold: number;
     payoutPct: number;
+    cooldownMinutes?: number;
     maxSignalsPerMinute: number;
   };
   envStatus: {
     twelveDataConfigured: boolean;
-    telegramConfigured: boolean;
     rateLimitPerMin: number;
     dailySoftCap: number;
   };
@@ -450,7 +453,7 @@ export default function SignalsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeInterval, setActiveInterval] = useState<'1m' | '5m'>('1m');
-  const [selectedSymbol, setSelectedSymbol] = useState('EUR/USD');
+  const [selectedSymbol, setSelectedSymbol] = useState('GBP/USD');
   const [selectedDetail, setSelectedDetail] = useState<PairSnapshot | null>(null);
   const [pairLoading, setPairLoading] = useState(false);
   const [scanning, setScanning] = useState(false);
