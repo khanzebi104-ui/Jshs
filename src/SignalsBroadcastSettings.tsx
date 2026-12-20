@@ -1,7 +1,21 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { Check, Loader2, Radio, Save, Search, Send } from 'lucide-react';
+import { Check, Loader2, Plus, Radio, Save, Search, Send, Trash2, Users } from 'lucide-react';
 
 const PAIRS = ['GBP/USD', 'EUR/USD', 'USD/JPY', 'USD/CHF', 'AUD/USD', 'USD/CAD', 'EUR/GBP', 'EUR/JPY'];
+
+interface SignalMember {
+  number: string;
+  name: string;
+  mode: 'both' | 'strong' | 'batch';
+  enabled: boolean;
+}
+
+interface MemberDelivery {
+  at: string;
+  ok: boolean;
+  detail: string;
+  kind: string;
+}
 
 interface SignalSettingsData {
   enabled: boolean;
@@ -16,10 +30,15 @@ interface SignalSettingsData {
   payoutPct: number;
   cooldownMinutes: number;
   maxSignalsPerMinute: number;
+  members: SignalMember[];
+  strongThreshold: number;
+  memberBatchMinutes: number;
+  memberBatchSize: number;
 }
 
 interface EnvStatusData {
   twelveDataConfigured: boolean;
+  geminiConfigured?: boolean;
   rateLimitPerMin: number;
   dailySoftCap: number;
 }
@@ -53,7 +72,16 @@ export default function SignalsBroadcastSettings() {
     payoutPct: 85,
     cooldownMinutes: 3,
     maxSignalsPerMinute: 1,
+    members: [],
+    strongThreshold: 0.7,
+    memberBatchMinutes: 5,
+    memberBatchSize: 2,
   });
+
+  const [delivery, setDelivery] = useState<Record<string, MemberDelivery>>({});
+  const [newNumber, setNewNumber] = useState('');
+  const [newName, setNewName] = useState('');
+  const [testingNumber, setTestingNumber] = useState<string | null>(null);
 
   const [envStatus, setEnvStatus] = useState<EnvStatusData>({
     twelveDataConfigured: false,
@@ -78,9 +106,10 @@ export default function SignalsBroadcastSettings() {
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Could not load signal broadcast settings.');
       }
-      if (data.settings) setSettings(data.settings);
+      if (data.settings) setSettings({ ...data.settings, members: data.settings.members || [] });
       if (data.envStatus) setEnvStatus(data.envStatus);
       if (data.scheduler) setScheduler(data.scheduler);
+      if (data.delivery) setDelivery(data.delivery);
     } catch (err) {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Failed to load settings.' });
     } finally {
@@ -142,15 +171,20 @@ export default function SignalsBroadcastSettings() {
           confidenceThreshold: settings.confidenceThreshold,
           payoutPct: settings.payoutPct,
           cooldownMinutes: settings.cooldownMinutes,
+          members: settings.members,
+          strongThreshold: settings.strongThreshold,
+          memberBatchMinutes: settings.memberBatchMinutes,
+          memberBatchSize: settings.memberBatchSize,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Failed to save broadcast settings.');
       }
-      if (data.settings) setSettings(data.settings);
+      if (data.settings) setSettings({ ...data.settings, members: data.settings.members || [] });
       if (data.envStatus) setEnvStatus(data.envStatus);
       if (data.scheduler) setScheduler(data.scheduler);
+      if (data.delivery) setDelivery(data.delivery);
       setMessage({
         type: 'ok',
         text: data.settings?.enabled
@@ -182,6 +216,52 @@ export default function SignalsBroadcastSettings() {
       setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Test send failed.' });
     } finally {
       setTesting(false);
+    }
+  }
+
+  function updateMember(index: number, patch: Partial<SignalMember>) {
+    setSettings((prev) => ({
+      ...prev,
+      members: prev.members.map((m, i) => (i === index ? { ...m, ...patch } : m)),
+    }));
+  }
+
+  function addMember() {
+    const digits = newNumber.replace(/\D/g, '');
+    if (digits.length < 8) {
+      setMessage({ type: 'err', text: 'Enter a full phone number with country code, e.g. 923479634416.' });
+      return;
+    }
+    if (settings.members.some((m) => m.number === digits)) {
+      setMessage({ type: 'err', text: 'That number is already a member.' });
+      return;
+    }
+    setSettings((prev) => ({
+      ...prev,
+      members: [...prev.members, { number: digits, name: newName.trim(), mode: 'both', enabled: true }],
+    }));
+    setNewNumber('');
+    setNewName('');
+    setMessage({ type: 'info', text: 'Member added. Press Save Broadcast Settings to apply.' });
+  }
+
+  async function handleTestMember(number: string) {
+    setTestingNumber(number);
+    setMessage(null);
+    try {
+      const res = await fetch('/api/signals/members/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ number }),
+      });
+      const data = await res.json();
+      if (data.delivery) setDelivery(data.delivery);
+      if (!res.ok || !data.success) throw new Error(data.error || 'Test send failed.');
+      setMessage({ type: 'ok', text: `Test signal sent to +${number}.` });
+    } catch (err) {
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Test send failed.' });
+    } finally {
+      setTestingNumber(null);
     }
   }
 
@@ -429,6 +509,167 @@ ${settings.caption || 'Powered By ZAID LTD.'}`}</pre>
           >
             {testing ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Send className="w-4 h-4" aria-hidden="true" />}
             Send Test {settings.activePair}
+          </button>
+        </div>
+      </div>
+
+      <div className="studio-surface rounded-xl p-6 space-y-5">
+        <div className="border-b border-[var(--border-hairline)] pb-4">
+          <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)] mb-1">
+            <Users className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Signal Members</span>
+            <span aria-hidden="true">·</span>
+            <span>AI check: {envStatus.geminiConfigured ? 'On (Gemini)' : 'Off - add GEMINI_API_KEY'}</span>
+          </div>
+          <h2 className="font-display text-lg font-semibold text-[var(--ink-primary)]">Direct WhatsApp Members</h2>
+          <p className="text-sm text-[var(--ink-secondary)] mt-1 max-w-2xl">
+            Strong signals are sent instantly (even every minute). Every {settings.memberBatchMinutes} minutes the best{' '}
+            {settings.memberBatchSize} remaining signals go out as one digest. USD/CAD is always analysed for members.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="space-y-1.5">
+            <label htmlFor="sig-strong" className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Strong signal at or above (%)
+            </label>
+            <input
+              id="sig-strong"
+              type="number"
+              min={60}
+              max={95}
+              value={Math.round(settings.strongThreshold * 100)}
+              onChange={(e) =>
+                setSettings((prev) => ({
+                  ...prev,
+                  strongThreshold: Math.min(0.95, Math.max(0.6, (Number(e.target.value) || 70) / 100)),
+                }))
+              }
+              className="w-full h-10 px-3 rounded-lg text-sm font-mono tabular-nums swiss-input"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="sig-batch-min" className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Digest every (minutes)
+            </label>
+            <input
+              id="sig-batch-min"
+              type="number"
+              min={1}
+              max={60}
+              value={settings.memberBatchMinutes}
+              onChange={(e) =>
+                setSettings((prev) => ({ ...prev, memberBatchMinutes: Math.min(60, Math.max(1, Number(e.target.value) || 5)) }))
+              }
+              className="w-full h-10 px-3 rounded-lg text-sm font-mono tabular-nums swiss-input"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="sig-batch-size" className="block text-xs font-medium text-[var(--ink-secondary)]">
+              Signals per digest
+            </label>
+            <input
+              id="sig-batch-size"
+              type="number"
+              min={1}
+              max={5}
+              value={settings.memberBatchSize}
+              onChange={(e) =>
+                setSettings((prev) => ({ ...prev, memberBatchSize: Math.min(5, Math.max(1, Number(e.target.value) || 2)) }))
+              }
+              className="w-full h-10 px-3 rounded-lg text-sm font-mono tabular-nums swiss-input"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          {settings.members.length === 0 && (
+            <p className="text-xs text-[var(--ink-muted)]">No members yet. Add a WhatsApp number below.</p>
+          )}
+          {settings.members.map((m, i) => {
+            const d = delivery[m.number];
+            return (
+              <div
+                key={m.number}
+                className="flex flex-wrap items-center gap-2.5 rounded-lg bg-[var(--bg-well)] border border-[var(--border-hairline)] px-3 py-2.5"
+              >
+                <input
+                  type="checkbox"
+                  checked={m.enabled}
+                  onChange={(e) => updateMember(i, { enabled: e.target.checked })}
+                  aria-label={`Enable +${m.number}`}
+                  className="h-4 w-4 accent-[var(--accent-primary)]"
+                />
+                <div className="min-w-[10rem] flex-1">
+                  <div className="text-sm font-mono tabular-nums text-[var(--ink-primary)]">+{m.number}</div>
+                  <input
+                    type="text"
+                    value={m.name}
+                    maxLength={40}
+                    placeholder="Name (optional)"
+                    onChange={(e) => updateMember(i, { name: e.target.value })}
+                    className="mt-1 w-full h-8 px-2 rounded-md text-xs swiss-input"
+                  />
+                </div>
+                <select
+                  value={m.mode}
+                  onChange={(e) => updateMember(i, { mode: e.target.value as SignalMember['mode'] })}
+                  aria-label={`Delivery mode for +${m.number}`}
+                  className="h-9 px-2.5 rounded-lg text-xs swiss-input"
+                >
+                  <option value="both">Strong + digest</option>
+                  <option value="strong">Strong only</option>
+                  <option value="batch">Digest only</option>
+                </select>
+                <span className="text-xs text-[var(--ink-muted)] min-w-[7rem]">
+                  {d ? `${d.ok ? 'Delivered' : 'Failed'}: ${new Date(d.at).toLocaleTimeString()}${d.ok ? '' : ` (${d.detail})`}` : 'No sends yet'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleTestMember(m.number)}
+                  disabled={testingNumber === m.number}
+                  className="h-9 px-3 rounded-lg text-xs swiss-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {testingNumber === m.number ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Send className="w-3.5 h-3.5" aria-hidden="true" />}
+                  Test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettings((prev) => ({ ...prev, members: prev.members.filter((_, idx) => idx !== i) }))}
+                  aria-label={`Remove +${m.number}`}
+                  className="h-9 w-9 rounded-lg swiss-btn-secondary inline-flex items-center justify-center cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="tel"
+            value={newNumber}
+            onChange={(e) => setNewNumber(e.target.value)}
+            placeholder="923479634416 (country code, no +)"
+            aria-label="New member phone number"
+            className="flex-1 h-10 px-3.5 rounded-lg text-sm font-mono swiss-input"
+          />
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Name (optional)"
+            aria-label="New member name"
+            className="sm:w-48 h-10 px-3.5 rounded-lg text-sm swiss-input"
+          />
+          <button
+            type="button"
+            onClick={addMember}
+            className="h-10 px-4 rounded-lg text-sm swiss-btn-secondary inline-flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            Add Member
           </button>
         </div>
       </div>
