@@ -35,7 +35,7 @@ test('sessionManager: replacing a live socket does not start a reconnect loop', 
     const { SESSIONS_DIR } = require('../lib/storagePaths');
     global.setInterval = realSetInterval;
 
-    const number = '10000000000';
+    const number = '923299931199';
     const sessionDir = path.join(SESSIONS_DIR, number);
     fs.mkdirSync(sessionDir, { recursive: true });
     const creds = { ...baileys.initAuthCreds(), registered: true, me: { id: `${number}@s.whatsapp.net` } };

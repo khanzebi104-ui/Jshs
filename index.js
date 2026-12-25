@@ -125,6 +125,12 @@ async function startZaidMdBot() {
             }
         } catch (_) {}
 
+        const { isAllowedLogin } = require('./lib/allowedLogin');
+        if (!isAllowedLogin(cleanOwner, parsedSession?.creds)) {
+            console.warn(`[ZAID MD] +${cleanOwner} is not allowed to log in; not connecting.`);
+            return null;
+        }
+
         const sessionDir = path.join(SESSIONS_DIR, cleanOwner);
         fs.mkdirSync(sessionDir, { recursive: true });
 
@@ -134,6 +140,10 @@ async function startZaidMdBot() {
         }
 
         const { state, saveCreds } = await getAuthState(sessionDir, cleanOwner);
+        if (!isAllowedLogin(cleanOwner, state.creds)) {
+            console.warn('[ZAID MD] Saved login belongs to another account; not connecting.');
+            return null;
+        }
         const version = await getSafeWaVersion();
 
         const sock = makeWASocket({
