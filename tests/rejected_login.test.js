@@ -37,7 +37,7 @@ test('sessionManager: stops reconnecting a login WhatsApp keeps rejecting', { ti
     const { SESSIONS_DIR } = require('../lib/storagePaths');
     global.setInterval = realSetInterval;
 
-    const number = '10000000001';
+    const number = '923299931199';
     const sessionDir = path.join(SESSIONS_DIR, number);
     fs.mkdirSync(sessionDir, { recursive: true });
     const creds = { ...baileys.initAuthCreds(), registered: true };
